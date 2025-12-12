@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Connecticut Real Estate Sales</title>
+
+    <script src="../lib/d3.js"></script>
+    <script src="../lib/topojson.v2.js"></script>
+
+    <script src="ct_map.js"></script>
+    <script src="ct_distribution.js"></script>
+    <script src="ct_timeseries.js"></script>
+    <script src="description.js"></script>
+
+    <link rel="stylesheet"
+          href="https://code.jquery.com/ui/1.12.1/themes/base/jquery-ui.css">
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"></script>
+
+    <link rel="stylesheet" href="../styles/style.css">
+</head>
+<body>
+
+<div class="page-title">Connecticut Real Estate Sales (2001-2023)</div>
+
+<table>
+    <tr>
+        <td>
+            <svg width="500" height="500" viewBox="0 0 1200 800" id="main"></svg>
+        </td>
+        <td>
+            <svg width="500" height="500" id="right"></svg>
+        </td>
+    </tr>
+    <tr>
+        <td>
+            <svg width="500" height="400" id="bottom_left"></svg>
+        </td>
+        <td>
+            <svg width="500" height="400" id="bottom_right"></svg>
+        </td>
+    </tr>
+</table>
+
+<div class="slider-container">
+    <label for="sale-range" class="slider-label">Sale Amount Range:</label>
+    <input type="text" id="sale-range" readonly
+           style="border:0; color:#f6931f; font-weight:bold;">
+    <div id="sale-slider"></div>
+</div>
+
+<div class="slider-container">
+    <label for="year-range" class="slider-label">Year Range:</label>
+    <input type="text" id="year-range" readonly
+           style="border:0; color:#f6931f; font-weight:bold;">
+    <div id="year-slider"></div>
+</div>
+
+<div class="slider-container">
+    <label class="slider-label">Towns:</label>
+    <div id="town-buttons"></div>
+</div>
+
+<script>
+    function highlightTownKey(townKey) {
+
+        const fadeOpacity = 0.1;
+        const normalPointOpacity = 0.8;
+        const mapSvg = d3.select("#main");
+
+        mapSvg.selectAll("circle.sale-point")
+            .attr("opacity", d => {
+                if (!townKey) return normalPointOpacity;
+                return d.townKey === townKey ? normalPointOpacity : fadeOpacity;
+            });
+
+        const bubbleSvg = d3.select("#bottom_right");
+        bubbleSvg.selectAll("g.town")
+            .attr("opacity", d => {
+                if (!townKey) return 1;
+                return d.townKey === townKey ? 1 : 0.2;
+            })
+            .classed("highlighted-town", d => townKey && d.townKey === townKey);
+    }
+
+    function clearHighlightTown() {
+        highlightTownKey(null);
+    }
+
+    const realEstateCsv = "../data/real_estate_data_cleaned.csv";
+    const muniGeoPath   = "../data/ct_town_boundaries.geojson";
+
+    let allSales = [];
+    let muniGeo = null;
+
+    let currentSaleMin = null;
+    let currentSaleMax = null;
+    let currentYearMin = null;
+    let currentYearMax = null;
+
+    function preprocessRow(row) {
+        const sale     = +row["Sale Amount"];
+        const assessed = +row["Assessed Value"];
+        const ratio    = +row["Sales Ratio"];
+        const listYear = +row["List Year"];
+
+        let lon = null, lat = null, hasCoords = false;
+        if (row["Location"] && row["Location"].startsWith("POINT")) {
+            const match = /POINT \((-?\d+\.?\d*) (-?\d+\.?\d*)\)/.exec(row["Location"]);
+            if (match) {
+                lon = +match[1];
+                lat = +match[2];
+                hasCoords = true;
+            }
+        }
+
+        const town    = row["Town"] ? row["Town"].trim() : "";
+        const townKey = town.toUpperCase();
+
+        return {
+            listYear:        listYear,
+            dateRecordedRaw: row["Date Recorded"],
+            town:            town,
+            townKey:         townKey,
+            address:         row["Address"],
+            assessed:        assessed,
+            sale:            sale,
+            ratio:           ratio,
+            locationRaw:     row["Location"],
+            lon:             lon,
+            lat:             lat,
+            hasCoords:       hasCoords
+        };
+    }
+
+    Promise.all([
+        d3.csv(realEstateCsv, preprocessRow),
+        d3.json(muniGeoPath)
+    ]).then(function (results) {
+        allSales = results[0].filter(d => isFinite(d.sale) && d.sale > 0);
+        muniGeo  = results[1];
+
+        const saleExtent = d3.extent(allSales, d => d.sale);
+        const yearExtent = d3.extent(allSales, d => d.listYear);
+
+        currentSaleMin = saleExtent[0];
+        currentSaleMax = saleExtent[1];
+        currentYearMin = yearExtent[0];
+        currentYearMax = yearExtent[1];
+
+        $("#sale-slider").slider({
+            range: true,
+            min: saleExtent[0],
+            max: saleExtent[1],
+            values: [saleExtent[0], saleExtent[1]],
+            slide: function (event, ui) {
+                $("#sale-range").val(
+                    "$" + Math.round(ui.values[0]).toLocaleString() +
+                    " - $" + Math.round(ui.values[1]).toLocaleString()
+                );
+            },
+            stop: function (event, ui) {
+                currentSaleMin = ui.values[0];
+                currentSaleMax = ui.values[1];
+                $("#sale-range").val(
+                    "$" + Math.round(currentSaleMin).toLocaleString() +
+                    " - $" + Math.round(currentSaleMax).toLocaleString()
+                );
+                updateVisualizations();
+            }
+        });
+        $("#sale-range").val(
+            "$" + Math.round(currentSaleMin).toLocaleString() +
+            " - $" + Math.round(currentSaleMax).toLocaleString()
+        );
+
+        $("#year-slider").slider({
+            range: true,
+            min: yearExtent[0],
+            max: yearExtent[1],
+            values: [yearExtent[0], yearExtent[1]],
+            slide: function (event, ui) {
+                $("#year-range").val(ui.values[0] + " - " + ui.values[1]);
+            },
+            stop: function (event, ui) {
+                currentYearMin = ui.values[0];
+                currentYearMax = ui.values[1];
+                $("#year-range").val(currentYearMin + " - " + currentYearMax);
+                updateVisualizations();
+            }
+        });
+        $("#year-range").val(currentYearMin + " - " + currentYearMax);
+
+        updateVisualizations();
+    });
+
+    function updateVisualizations() {
+        const filtered = allSales.filter(function (d) {
+            const saleOk =
+                (currentSaleMin === null || currentSaleMax === null) ||
+                (d.sale >= currentSaleMin && d.sale <= currentSaleMax);
+            const yearOk =
+                (currentYearMin === null || currentYearMax === null) ||
+                (d.listYear >= currentYearMin && d.listYear <= currentYearMax);
+            return saleOk && yearOk;
+        });
+
+        impact_map(filtered, muniGeo, "main");
+        time_series(filtered, "right");
+        scatter_plot(filtered, "bottom_left");
+        bubble_towns(filtered, "bottom_right");
+    }
+</script>
+
+
+</body>
+</html>
